@@ -115,10 +115,31 @@ def main() -> int:
         print(f"    {before:,} -> {kept:,} skills (score floor {cut:.1f}) "
               f"in {time.time()-t:.0f}s")
         # Repositories and authors with nothing left to point at.
+        #
+        # Authors matter more than they look: the table carries one row per
+        # crawled owner, not per served skill, so a trimmed build kept all
+        # 285,209 of them -- 159MB, against 4,889 in the index this replaces.
         store.db.execute(
             "DELETE FROM repos WHERE full_name NOT IN "
             "(SELECT DISTINCT repo FROM skills)")
+        store.db.execute(
+            "DELETE FROM authors WHERE login NOT IN "
+            "(SELECT DISTINCT substr(repo, 1, instr(repo, '/') - 1) FROM skills)")
         store.db.commit()
+
+    # 2c. Drop crawl state the server never reads.
+    #
+    # `queue` is the harvester's worklist. It is not search data, the served
+    # database is opened read-only so nothing will ever consume it, and it cost
+    # 135MB of a 930MB artifact -- queue rows plus their two indexes -- on a
+    # machine whose memory is provisioned to hold the whole index in page
+    # cache. Measured on the live site, an index that does not fit turns a 69ms
+    # query into 1,042ms, so shipping it is not free.
+    t = log_step("Dropping crawl state")
+    before_q = store.db.execute("SELECT COUNT(*) FROM queue").fetchone()[0]
+    store.db.execute("DELETE FROM queue")
+    store.db.commit()
+    print(f"    {before_q:,} queue rows dropped in {time.time()-t:.0f}s")
 
     # 3. Compute corpus-relative quality rankings
     t = log_step("Inspecting what each skill instructs an agent to do")

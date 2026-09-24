@@ -56,10 +56,33 @@ deploy_data() {
   # Decompress inline rather than landing a .gz and expanding it. Writing both
   # would need the compressed and uncompressed sizes at once — 9.4GB for a
   # 6.8GB index — for no benefit.
-  echo "==> uploading to $APP:/data/skills.db (decompressed in flight)"
-  flyctl ssh console --app "$APP" --command "sh -c 'rm -f /data/skills.db /data/skills.db.gz'"
+  # Uploaded beside the live index and swapped in, not over it. Deleting
+  # /data/skills.db first meant any interruption -- and Fly has killed a
+  # transfer mid-flight before -- left the site with no index at all rather
+  # than a stale one. The cost is holding both files briefly; on a 15GB volume
+  # carrying a sub-gigabyte index that is not a constraint.
+  echo "==> uploading to $APP:/data/skills.db.new (decompressed in flight)"
+  flyctl ssh console --app "$APP" --command "sh -c 'rm -f /data/skills.db.new'"
   gzip -c "$staged" | flyctl ssh console --app "$APP" \
-    --command "sh -c 'gunzip -c > /data/skills.db'"
+    --command "sh -c 'gunzip -c > /data/skills.db.new'"
+
+  # Compare byte counts before swapping. A transfer that ends early still
+  # leaves a file, and a truncated SQLite database fails at query time rather
+  # than at write time -- which is to say, in front of users. Size is the check
+  # that catches the failure this actually has.
+  local want got
+  want=$(wc -c < "$staged" | tr -d ' ')
+  got=$(flyctl ssh console --app "$APP" --command \
+    "sh -c 'wc -c < /data/skills.db.new'" 2>/dev/null | tr -dc '0-9')
+  echo "==> verifying: local ${want} bytes, remote ${got:-0} bytes"
+  if [ "${got:-0}" != "$want" ]; then
+    echo "    size mismatch -- leaving the live index in place"
+    exit 1
+  fi
+
+  echo "==> swapping it in"
+  flyctl ssh console --app "$APP" --command \
+    "sh -c 'mv /data/skills.db.new /data/skills.db'"
   flyctl ssh console --app "$APP" --command "sh -c 'ls -la /data/ && df -h /data'"
 
   echo "==> restarting so the new corpus is picked up"
